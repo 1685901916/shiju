@@ -28,6 +28,8 @@ internal static class Native
     [DllImport("user32.dll")] internal static extern IntPtr MonitorFromPoint(Point point, uint flags);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] internal static extern bool GetMonitorInfo(IntPtr monitor, ref MonitorInfo info);
     [DllImport("shcore.dll")] internal static extern int GetDpiForMonitor(IntPtr monitor, int type, out uint x, out uint y);
+    [DllImport("user32.dll")] private static extern uint GetDpiForWindow(IntPtr hwnd);
+    [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr hwnd, out Rect rect);
     [DllImport("user32.dll")] internal static extern short GetAsyncKeyState(int key);
     [DllImport("user32.dll")] private static extern int GetWindowLong(IntPtr hwnd, int index);
     [DllImport("user32.dll")] private static extern int SetWindowLong(IntPtr hwnd, int index, int value);
@@ -89,24 +91,40 @@ internal static class Native
         });
     }
 
+    // Moves a shown window next to a screen point (physical pixels), on the same screen and inside its work area.
+    // It only moves the window: WPF keeps the size in its own units and converts it for each screen's scaling.
+    // Sizing it here too scaled it twice on a 150% screen, and because WPF read that size back, the window grew
+    // another 1.5x whenever it changed screens while hidden (e.g. a tablet screen unplugged) - up to 5x its design.
     internal static void PlaceNear(Window window, double screenX, double screenY)
     {
+        const uint NoSize = 0x0001, NoActivate = 0x0010;
+        var handle = new WindowInteropHelper(window).Handle;
         var point = new Point { X = (int)screenX, Y = (int)screenY };
         var monitor = MonitorFromPoint(point, 2);
         var info = new MonitorInfo { Size = Marshal.SizeOf<MonitorInfo>() };
         GetMonitorInfo(monitor, ref info);
         GetDpiForMonitor(monitor, 0, out var dpi, out _);
         var scale = Math.Max(1, dpi / 96d);
-        var width = (int)(window.Width * scale);
-        var height = (int)(window.Height * scale);
-        width = Math.Min(width, Math.Max(80, info.Work.Right - info.Work.Left - 16));
-        height = Math.Min(height, Math.Max(40, info.Work.Bottom - info.Work.Top - 16));
-        window.MinWidth = Math.Min(window.MinWidth, width / scale);
-        window.MinHeight = Math.Min(window.MinHeight, height / scale);
-        int x = Math.Clamp(point.X + 12, info.Work.Left + 8, Math.Max(info.Work.Left + 8, info.Work.Right - width - 8));
-        int y = point.Y + 12;
-        if (y + height > info.Work.Bottom - 8) y = point.Y - height - 12;
-        y = Math.Max(info.Work.Top + 8, y);
-        SetWindowPos(new WindowInteropHelper(window).Handle, new IntPtr(-1), x, y, width, height, 0x0010);
+        int gap = (int)Math.Round(12 * scale), edge = (int)Math.Round(8 * scale);
+        // Never larger than the screen it opens on.
+        window.MaxWidth = Math.Max(80, (info.Work.Right - info.Work.Left - 2 * edge) / scale);
+        window.MaxHeight = Math.Max(40, (info.Work.Bottom - info.Work.Top - 2 * edge) / scale);
+        window.MinWidth = Math.Min(window.MinWidth, window.MaxWidth);
+        window.MinHeight = Math.Min(window.MinHeight, window.MaxHeight);
+        window.UpdateLayout();
+        void Place(int width, int height)
+        {
+            int x = Math.Clamp(point.X + gap, info.Work.Left + edge, Math.Max(info.Work.Left + edge, info.Work.Right - width - edge));
+            int y = point.Y + gap;
+            if (y + height > info.Work.Bottom - edge) y = point.Y - height - gap;
+            y = Math.Clamp(y, info.Work.Top + edge, Math.Max(info.Work.Top + edge, info.Work.Bottom - height - edge));
+            SetWindowPos(handle, new IntPtr(-1), x, y, 0, 0, NoSize | NoActivate);
+        }
+        Place((int)Math.Ceiling(window.ActualWidth * scale), (int)Math.Ceiling(window.ActualHeight * scale));
+        // Rare: the window still sat mostly on a screen with other scaling. Move it fully onto this screen first.
+        if (GetDpiForWindow(handle) != dpi) SetWindowPos(handle, new IntPtr(-1), info.Work.Left + edge, info.Work.Top + edge, 0, 0, NoSize | NoActivate);
+        // A move onto a screen with other scaling makes WPF resize the window; place it again with its real size.
+        GetWindowRect(handle, out var placed);
+        Place(placed.Right - placed.Left, placed.Bottom - placed.Top);
     }
 }
