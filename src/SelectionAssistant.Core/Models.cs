@@ -36,6 +36,9 @@ public sealed record LearningCard(Guid Id, string Original, string Translation, 
 
     [System.Text.Json.Serialization.JsonIgnore]
     public int Questions => Messages.Count(m => m.Role == "user");
+    // The record list shows the follow-up count only when there is one.
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string QuestionsLabel => Questions > 0 ? $"  ·  追问 {Questions}" : "";
 }
 
 public static class Language
