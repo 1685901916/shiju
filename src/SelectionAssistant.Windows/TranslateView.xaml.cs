@@ -16,6 +16,24 @@ public partial class TranslateView : UserControl
         DataContextChanged += (_, _) => Subscribe();
         Loaded += (_, _) => Subscribe();
         Unloaded += (_, _) => Unsubscribe();
+        AddHandler(WordLookup.WordRequestedEvent, new EventHandler<WordRequestedEventArgs>((_, e) => ShowWord(e.Word, e.Sentence, e.Meaning)));
+    }
+    internal bool WordCardOpen => WordPopup.IsOpen;
+    // Opened after the click finishes: a StaysOpen=False popup opened mid mouse-up closes again as soon as the
+    // TextBox releases mouse capture.
+    private void ShowWord(string word, string sentence, string? meaning) => Dispatcher.BeginInvoke(() =>
+    {
+        WordPopup.IsOpen = false;
+        WordCardHost.DataContext = Model.OpenWord(word, sentence, meaning);
+        WordPopup.IsOpen = true;
+    }, DispatcherPriority.Input);
+    // A chunk opens the same card for the whole phrase, with the chunk's meaning when the dictionary has none.
+    private void Chunk_Click(object sender, MouseButtonEventArgs e)
+    {
+        if (((FrameworkElement)sender).DataContext is not SelectionAssistant.Core.Expression chunk) return;
+        var english = Model.ToEnglish ? Model.Translation : Model.Original;
+        var at = english.IndexOf(chunk.Phrase, StringComparison.OrdinalIgnoreCase);
+        ShowWord(chunk.Phrase, at < 0 ? english.Trim() : WordLookup.Sentence(english, at), chunk.Meaning);
     }
     private void Subscribe()
     {

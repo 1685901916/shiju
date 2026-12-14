@@ -20,7 +20,23 @@ public sealed record ApiSettings(string Endpoint = "https://api.deepseek.com/cha
 
 public sealed record ChatMessage(string Role, string Content);
 public sealed record Expression(string Phrase, string Meaning);
-public sealed record LearningCard(Guid Id, string Original, string Translation, string Source, DateTimeOffset CreatedAt, List<ChatMessage> Messages, List<Expression>? Expressions = null);
+public sealed record LearningCard(Guid Id, string Original, string Translation, string Source, DateTimeOffset CreatedAt, List<ChatMessage> Messages, List<Expression>? Expressions = null)
+{
+    // A short name for the 记录 list, from the Chinese side: "黄金跌破七百美元，创三个月新低…".
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string Title
+    {
+        get
+        {
+            var chinese = Language.IsChinese(Original) ? Original : Translation;
+            var flat = Regex.Replace(chinese.Length > 0 ? chinese : Original, @"\s+", " ").Trim();
+            return flat.Length > 22 ? flat[..22] + "…" : flat;
+        }
+    }
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public int Questions => Messages.Count(m => m.Role == "user");
+}
 
 public static class Language
 {

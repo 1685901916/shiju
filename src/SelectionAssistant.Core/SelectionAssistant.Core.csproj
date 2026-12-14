@@ -4,4 +4,9 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
   </PropertyGroup>
+  <ItemGroup>
+    <!-- Offline ECDICT shards built by tools/build-dictionary.py; looked up as "dict/<n>.json.gz". -->
+    <EmbeddedResource Include="Dictionary\*.json.gz" LogicalName="dict/%(Filename)%(Extension)" />
+    <None Include="Dictionary\ECDICT-LICENSE.txt" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
 </Project>

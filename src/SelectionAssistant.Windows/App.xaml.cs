@@ -27,7 +27,9 @@ public partial class App : Application
     private LibraryStore? library;
     private CapturedSelection? pending;
     private IntPtr mainHandle;
+    private EdgeVoice edgeVoice = null!;
     internal SessionViewModel Session { get; private set; } = null!;
+    internal VocabularyService Vocabulary { get; private set; } = null!;
     internal UserSettings Settings { get; private set; } = new();
     internal List<LearningCard> Cards { get; private set; } = new();
     internal string? LibraryError { get; private set; }
@@ -45,7 +47,9 @@ public partial class App : Application
         var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(DataDirectory.ToLowerInvariant())))[..20];
         instance = new Mutex(true, "Local\\SelectionAssistant-" + hash, out var isFirst);
         wake = new EventWaitHandle(false, EventResetMode.AutoReset, "Local\\SelectionAssistant-Wake-" + hash);
-        if (!isFirst) { wake.Set(); Shutdown(); return; }
+        // A second copy started at sign-in (Startup shortcut and Run entry both fired) leaves quietly; a copy the
+        // user launched brings the running one to the front.
+        if (!isFirst) { if (!e.Args.Contains("--startup")) wake.Set(); Shutdown(); return; }
         lifetime = new();
         _ = Task.Run(() =>
         {
@@ -66,14 +70,19 @@ public partial class App : Application
         catch (Exception) { warning = "设置文件无法读取，已保留原文件；请在设置中重新配置。"; }
         library = new(Path.Combine(DataDirectory, "cards.json"));
         try { Cards = library.Load(); }
-        catch (Exception ex) { LibraryError = ex is InvalidDataException ? ex.Message : "收藏文件暂时无法读取，已保留原文件。"; warning = LibraryError; }
-        Session = new(() => SettingsStore.Api(Settings), new SpeechPlayer(() => SettingsStore.Speech(Settings), Path.Combine(DataDirectory, "audio-cache"), new EdgeVoice(DataDirectory)));
-        Session.SaveRequested += SaveCard;
+        catch (Exception ex) { LibraryError = ex is InvalidDataException ? ex.Message : "记录文件暂时无法读取，已保留原文件。"; warning = LibraryError; }
+        Vocabulary = new(DataDirectory, () => SettingsStore.Oss(Settings));
+        Session = new(() => SettingsStore.Api(Settings), new SpeechPlayer(() => SettingsStore.Speech(Settings), Path.Combine(DataDirectory, "audio-cache"), edgeVoice = new EdgeVoice(DataDirectory)), Vocabulary);
+        Session.SaveRequested += () => SaveCard(false);
+        Session.AutoSaveRequested += () => SaveCard(true);
         Session.SettingsRequested += ShowSettings;
         main = new(this);
         MainWindow = main;
-        main.Show();
-        mainHandle = new WindowInteropHelper(main).Handle;
+        // Started with Windows: stay in the tray; the window still gets a handle for the global hotkeys.
+        var quiet = e.Args.Contains("--startup") || e.Args.Contains("--speech-probe");
+        if (!quiet) main.Show();
+        mainHandle = new WindowInteropHelper(main).EnsureHandle();
+        if (dataIndex < 0) { try { StartupRegistration.Refresh(); } catch (Exception) { } }
         HwndSource.FromHwnd(mainHandle)?.AddHook(HotkeyHook);
         bool selectedKey = Native.RegisterHotKey(mainHandle, 1, 0x4000 | 0x1 | 0x4, 0x54);
         bool clipboardKey = Native.RegisterHotKey(mainHandle, 2, 0x4000 | 0x1 | 0x4, 0x56);
@@ -86,6 +95,21 @@ public partial class App : Application
         {
             try { var path = Path.Combine(DataDirectory, "selection-diagnostics.log"); if (!File.Exists(path) || new FileInfo(path).Length < 100000) File.AppendAllText(path, DateTimeOffset.Now.ToString("O") + " " + message + Environment.NewLine); } catch (Exception) { }
         };
+        if (diagnostic is not null)
+        {
+            edgeVoice.Log = diagnostic;
+            // Reports interface-thread stalls: a ping that waits more than 100 ms means the window froze.
+            _ = Task.Run(async () =>
+            {
+                while (!lifetime.IsCancellationRequested)
+                {
+                    var clock = Stopwatch.StartNew();
+                    await Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.Input);
+                    if (clock.ElapsedMilliseconds > 100) diagnostic("ui-stall " + clock.ElapsedMilliseconds + "ms");
+                    await Task.Delay(50);
+                }
+            });
+        }
         monitor = new(diagnostic) { Enabled = Settings.SelectionEnabled };
         monitor.Selected += selection => Dispatcher.BeginInvoke(() => OnSelection(selection));
         monitor.Failed += message => Dispatcher.BeginInvoke(() => { ShowMain(); Session.Status = message; });
@@ -101,6 +125,8 @@ public partial class App : Application
         CreateTray();
         if (warning is not null) Session.Status = warning;
         if (e.Args.Contains("--demo")) Session.LoadDemo();
+        if (Vocabulary.Configured) _ = Vocabulary.SyncAsync();
+        if (e.Args.Contains("--speech-probe")) _ = SpeechProbeAsync();
     }
 
     private IntPtr HotkeyHook(IntPtr hwnd, int msg, IntPtr wp, IntPtr lp, ref bool handled)
@@ -170,19 +196,37 @@ public partial class App : Application
         Session.Status = "设置已保存，下一次翻译将使用新配置。";
     }
 
+    internal void ToggleStartup(bool enabled)
+    {
+        try
+        {
+            StartupRegistration.Set(enabled);
+            Session.Status = enabled ? "已开启开机自动启动：登录 Windows 后会在托盘里运行。" : "已关闭开机自动启动。";
+            tray?.ShowBalloonTip(3000, "拾句", enabled ? "已开启开机自动启动" : "已关闭开机自动启动", Forms.ToolTipIcon.None);
+        }
+        catch (Exception ex)
+        {
+            // Say why where the user is looking (the tray), and keep the details for diagnosis.
+            Session.Status = "开机自动启动设置失败：" + ex.Message;
+            tray?.ShowBalloonTip(6000, "拾句 · 开机自动启动没有设置成功", ex.Message, Forms.ToolTipIcon.Warning);
+            try { File.AppendAllText(Path.Combine(DataDirectory, "error.log"), DateTimeOffset.Now.ToString("O") + " startup toggle " + ex + Environment.NewLine); } catch (Exception) { }
+        }
+        main?.UpdateStartupToggle();
+    }
+
     internal void ToggleSelection(bool enabled)
     {
         try { UpdateSettings(Settings with { SelectionEnabled = enabled }); }
         catch (Exception) { Session.Status = "无法保存划词偏好，请检查数据目录。"; main?.UpdateSelectionToggle(); }
     }
 
-    private void SaveCard()
+    private void SaveCard(bool quiet)
     {
         if (LibraryError is not null) { Session.Status = LibraryError; return; }
         var card = Session.Card();
         var next = Cards.Where(c => c.Id != card.Id).Append(card).ToList();
-        try { library!.Save(next); Cards = next; Session.MarkSaved(card.Id); main?.RefreshLibrary(); }
-        catch (Exception ex) { Session.Status = ex is InvalidDataException ? ex.Message : "收藏保存失败，请检查磁盘空间与数据目录权限。"; }
+        try { library!.Save(next); Cards = next; Session.MarkSaved(card.Id, quiet); main?.RefreshLibrary(); }
+        catch (Exception ex) { Session.Status = ex is InvalidDataException ? ex.Message : "记录保存失败，请检查磁盘空间与数据目录权限。"; }
     }
 
     internal void DeleteCard(Guid id)
@@ -190,7 +234,7 @@ public partial class App : Application
         if (LibraryError is not null) { Session.Status = LibraryError; return; }
         var next = Cards.Where(c => c.Id != id).ToList();
         try { library!.Save(next); Cards = next; Session.MarkDeleted(id); }
-        catch (Exception) { Session.Status = "删除失败，原收藏已保留。"; }
+        catch (Exception) { Session.Status = "删除失败，原记录已保留。"; }
     }
 
     private void CreateTray()
@@ -199,11 +243,34 @@ public partial class App : Application
         menu.Items.Add("打开拾句", null, (_, _) => Dispatcher.BeginInvoke(ShowMain));
         menu.Items.Add("模型与偏好", null, (_, _) => Dispatcher.BeginInvoke(ShowSettings));
         menu.Items.Add("启用 / 暂停划词", null, (_, _) => Dispatcher.BeginInvoke(() => ToggleSelection(!Settings.SelectionEnabled)));
+        var startup = new Forms.ToolStripMenuItem("开机自动启动");
+        startup.Click += (_, _) => Dispatcher.BeginInvoke(() => ToggleStartup(!StartupRegistration.IsEnabled()));
+        menu.Items.Add(startup);
+        menu.Opening += (_, _) => { try { startup.Checked = StartupRegistration.IsEnabled(); } catch (Exception) { } };
         menu.Items.Add(new Forms.ToolStripSeparator());
         menu.Items.Add("退出拾句", null, (_, _) => Dispatcher.BeginInvoke(() => { Exiting = true; Shutdown(); }));
         using var icon = GetResourceStream(new Uri("pack://application:,,,/Assets/app.ico")).Stream;
         tray = new Forms.NotifyIcon { Icon = new System.Drawing.Icon(icon, Forms.SystemInformation.SmallIconSize), Text = "拾句 · 划词翻译", Visible = true, ContextMenuStrip = menu };
         tray.DoubleClick += (_, _) => Dispatcher.BeginInvoke(ShowMain);
+    }
+
+    // Diagnostic, run hidden with --diagnostics: warm up as a translation does, then read after 6 s, after a 60 s
+    // pause, and a single word. Timings and any interface stalls go to the diagnostics log; then it exits.
+    private async Task SpeechProbeAsync()
+    {
+        var player = new SpeechPlayer(() => SettingsStore.Speech(Settings), Path.Combine(DataDirectory, "audio-cache"), edgeVoice);
+        player.WarmUp();
+        foreach (var (pause, text) in new[] { (6, "These changes compile successfully, but they have not taken effect yet."), (60, "Read aloud by default."), (2, "effect"), (-1, "Take effect.") })
+        {
+            // -1: start a keep-alive and read while it is still in flight, the collision case.
+            if (pause < 0) { _ = edgeVoice.WarmUpAsync(SpeechVoices.Find(SettingsStore.Speech(Settings).Voice), force: true); await Task.Delay(400); }
+            else await Task.Delay(TimeSpan.FromSeconds(pause));
+            var clock = Stopwatch.StartNew();
+            await player.SpeakAsync(text);
+            File.AppendAllText(Path.Combine(DataDirectory, "selection-diagnostics.log"), $"{DateTimeOffset.Now:O} probe call returned after {clock.ElapsedMilliseconds}ms{Environment.NewLine}");
+        }
+        Exiting = true;
+        Shutdown();
     }
 
     private void ShowFixture()
@@ -270,6 +337,37 @@ public partial class App : Application
                 if (model.Turns.Count != 2 || !model.Turns.All(t => t.Completed)) throw new Exception("Completed conversation was not retained");
             }
             result += "; PASS selection-switch cancellation, stopped-question recovery and conversation completion";
+            // Word cards and the local 生词本, without touching the real data directory or the network.
+            var wordsDirectory = Path.Combine(Path.GetTempPath(), "shiju-self-test-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                var words = new VocabularyService(wordsDirectory, () => null);
+                using var cardModel = new SessionViewModel(() => throw new Exception("Self-test must never access an API"), null, words);
+                cardModel.SetContext("测试", "离线演示 · 自动测试", true);
+                var sentence = WordLookup.Sentence("Hi there. He took the bus home! Next one.", 14);
+                if (sentence != "He took the bus home!") throw new Exception("Sentence around a word: " + sentence);
+                var card = cardModel.OpenWord("took", sentence);
+                if (!card.Found || !card.Note.Contains("take") || card.Meaning.Length == 0 || card.Phonetic.Length == 0) throw new Exception("Word card content for an inflection");
+                card.ToggleSave.Execute(null);
+                var saved = VocabularyBook.Load(Path.Combine(wordsDirectory, "vocabulary.json")).Get("took");
+                if (!card.IsSaved || saved?["entry"]?["word"] is null || saved["contexts"]?[0]?["title"]?.ToString() != "拾句 · 离线演示 · 自动测试") throw new Exception("Saved word record");
+                card.ToggleSave.Execute(null);
+                if (card.IsSaved || words.Count != 0 || VocabularyBook.Load(Path.Combine(wordsDirectory, "vocabulary.json")).Deleted["took"] is null) throw new Exception("Removed word tombstone");
+                var chunk = cardModel.OpenWord("say what you really think", "Use it every day to say what you really think.", "说出你真实的想法");
+                if (!chunk.Found || !chunk.Meaning.Contains("真实")) throw new Exception("Chunk card falls back to its meaning");
+            }
+            finally { try { Directory.Delete(wordsDirectory, true); } catch (Exception) { } }
+            result += "; PASS word card lookup, save/remove to the 生词本 and chunk cards";
+            // The start-with-Windows shortcut, written to a temporary folder rather than the real Startup folder.
+            var shortcutDirectory = Path.Combine(Path.GetTempPath(), "shiju-self-test-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                var shortcut = Path.Combine(shortcutDirectory, "拾句.lnk");
+                StartupRegistration.WriteShortcut(shortcut, Environment.ProcessPath!);
+                if (!string.Equals(StartupRegistration.ReadTarget(shortcut), Environment.ProcessPath, StringComparison.OrdinalIgnoreCase)) throw new Exception("Startup shortcut target");
+            }
+            finally { try { Directory.Delete(shortcutDirectory, true); } catch (Exception) { } }
+            result += "; PASS startup shortcut written and read back";
             var index = Array.IndexOf(args, "--report");
             if (index >= 0 && index + 1 < args.Length) File.WriteAllText(args[index + 1], result);
             Shutdown(0);

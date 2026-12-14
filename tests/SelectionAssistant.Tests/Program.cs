@@ -1,6 +1,7 @@
 using System.Net;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using SelectionAssistant.Core;
 
 var failures = 0;
@@ -147,6 +148,68 @@ await Test("only words and set phrases use dictionary audio; long text is chunke
     Assert(chunks[0] == "First sentence here." && chunks[1] == "Second one!" && chunks.All(c => c.Length <= 60 && c.Length > 0), "sentence and length split");
     Assert(string.Join(" ", chunks).Replace(" ", "") == ("First sentence here. Second one! " + string.Join(", ", Enumerable.Repeat("a fairly long clause", 15))).Replace(" ", ""), "no text lost");
     return Task.CompletedTask;
+});
+await Test("offline dictionary matches PiliPlus shards, inflections and lemmas", () => {
+    Assert(EcDictionary.Bucket("effect") == 30 && EcDictionary.Bucket("took") == "took".Select((c, i) => (i + 1) * c).Sum() % 128, "PiliPlus bucket hash");
+    var effect = EcDictionary.Lookup("Effect")!;
+    Assert(effect["phonetic"]!.GetValue<string>() == "i'fekt" && effect["translation"]!.GetValue<string>().Contains("影响") && effect["definition"] is null, "entry without English definitions");
+    var took = EcDictionary.LookupForStudy("took")!;
+    Assert(took["word"]!.GetValue<string>() is "took" or "take" && (took["word"]!.GetValue<string>() == "take" || took["baseEntry"]?["word"]?.GetValue<string>() == "take"), "inflection resolves to take");
+    Assert(EcDictionary.Lookup("qzxqzxnotaword") is null && EcDictionary.Lemma("p:took/0:take") == "take", "unknown words and lemma");
+    Assert(EcDictionary.Forms("p:took/d:taken/i:taking/3:takes") == "过去式 took  ·  过去分词 taken  ·  现在分词 taking  ·  第三人称单数 takes", "word forms");
+    return Task.CompletedTask;
+});
+await Test("vocabulary records keep every context in the PiliPlus format", () => {
+    var book = new VocabularyBook();
+    book.Save("Effect", EcDictionary.Lookup("effect"), "Take effect now.", "拾句 · Chrome", 100);
+    book.Save("effect", null, "Side effects.", "拾句 · Word", 200);
+    book.Save("effect", null, "Side effects.", "拾句 · Word", 300);
+    var record = book.Get("EFFECT")!;
+    Assert(record["updatedAt"]!.GetValue<long>() == 300 && record["video"]!.GetValue<string>() == "" && record["timeMs"]!.GetValue<int>() == 0, "cloud fields");
+    Assert(((JsonArray)record["contexts"]!).Count == 2 && record["contexts"]![0]!["title"]!.GetValue<string>() == "拾句 · Chrome", "contexts pooled without duplicates");
+    book.Remove("effect", 400);
+    Assert(!book.Contains("effect") && book.Deleted["effect"]!.GetValue<long>() == 400, "removal leaves a tombstone");
+    return Task.CompletedTask;
+});
+await Test("merge follows PiliPlus: newest wins, deletions win over older saves, contexts pool", () => {
+    JsonObject Device(string id, string words, string deleted = "{}") => JsonNode.Parse($"{{\"schema\":1,\"deviceId\":\"{id}\",\"words\":{words},\"deleted\":{deleted}}}")!.AsObject();
+    var tablet = Device("aa", """{"run":{"word":"run","updatedAt":10,"sentence":"I run.","video":"BV1:2","timeMs":5},"gone":{"word":"gone","updatedAt":5,"contexts":[]}}""");
+    var pc = Device("bb", """{"run":{"word":"run","updatedAt":20,"sentence":"Run fast.","video":"","timeMs":0,"contexts":[{"sentence":"Run fast.","video":"","timeMs":0,"title":"拾句"}]}}""", """{"gone":6}""");
+    var (words, deleted) = VocabularyMerge.Merge(new[] { tablet, pc });
+    var run = words["run"]!;
+    Assert(run["sentence"]!.GetValue<string>() == "Run fast." && ((JsonArray)run["contexts"]!).Count == 2, "newest record with both devices' contexts");
+    Assert(!words.ContainsKey("gone") && deleted["gone"]!.GetValue<long>() == 6, "deletion beats older save");
+    var restored = VocabularyMerge.Merge(new[] { Device("aa", """{"gone":{"word":"gone","updatedAt":9}}"""), Device("bb", "{}", """{"gone":6}""") }).Words;
+    Assert(restored.ContainsKey("gone"), "a newer save restores a deleted word");
+    var tie = VocabularyMerge.Merge(new[] { Device("bb", """{"x":{"word":"from-bb","updatedAt":1}}"""), Device("aa", """{"x":{"word":"from-aa","updatedAt":1}}""") }).Words;
+    Assert(tie["x"]!["word"]!.GetValue<string>() == "from-bb", "ties go to the larger device id");
+    return Task.CompletedTask;
+});
+await Test("OSS SigV4 matches an independent implementation", () => {
+    var time = new DateTime(2026, 11, 2, 8, 0, 0, DateTimeKind.Utc);
+    var list = OssClient.Authorization("GET", "/", "list-type=2&prefix=piliplus%2Fenglish-study%2Fvocabulary-v1%2F", "bucket.oss-cn-test.aliyuncs.com", "oss-cn-test", "TESTKEYID", "test-secret", time, Array.Empty<byte>());
+    Assert(list.EndsWith("Signature=67d959d2bfde143f5917c7d656e9c0935a896d386281fade35f1e59ab50a69f1"), "list signature");
+    var put = OssClient.Authorization("PUT", "/piliplus/english-study/vocabulary-v1/device-0123.json", "", "bucket.oss-cn-test.aliyuncs.com", "oss-cn-test", "TESTKEYID", "test-secret", time, Encoding.UTF8.GetBytes("{\"schema\":1}"));
+    Assert(put.EndsWith("Signature=bfa69bb356b3be7e8f50d04fd47ffbf1e27666e35c6b42b4d05fa8e714023c80"), "put signature");
+    return Task.CompletedTask;
+});
+await Test("a sync pass lists device files, merges and uploads only this device's file", async () => {
+    var uploaded = new List<string>();
+    var other = """{"schema":1,"deviceId":"ffffffffffffffffffffffffffffffff","words":{"tablet":{"word":"tablet","updatedAt":5,"sentence":"s","video":"BV1:1","timeMs":1}},"deleted":{}}""";
+    using var http = new HttpClient(new TestHandler(async (request, token) => {
+        var path = request.RequestUri!.AbsolutePath;
+        if (request.Method == HttpMethod.Get && path == "/") return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("<ListBucketResult><Contents><Key>piliplus/english-study/vocabulary-v1/device-ffffffffffffffffffffffffffffffff.json</Key></Contents><Contents><Key>piliplus/english-study/vocabulary-v1/notes.txt</Key></Contents><IsTruncated>false</IsTruncated></ListBucketResult>") };
+        if (request.Method == HttpMethod.Get) return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(other) };
+        uploaded.Add(path + " " + await request.Content!.ReadAsStringAsync(token));
+        return new HttpResponseMessage(HttpStatusCode.OK);
+    }));
+    var client = new OssClient(http, new OssSettings("oss-cn-test.aliyuncs.com", "oss-cn-test", "bucket", "id", "secret"));
+    var book = new VocabularyBook();
+    book.Save("lamp", null, "A lamp.", "拾句", 10);
+    var output = VocabularySync.Apply(book, "0123456789abcdef0123456789abcdef", await VocabularySync.Fetch(client));
+    await client.Write(VocabularySync.DeviceKey("0123456789abcdef0123456789abcdef"), output);
+    Assert(book.Contains("tablet") && book.Contains("lamp"), "merged locally");
+    Assert(uploaded.Single().StartsWith("/piliplus/english-study/vocabulary-v1/device-0123456789abcdef0123456789abcdef.json {") && uploaded[0].Contains("\"deviceId\": \"0123456789abcdef0123456789abcdef\""), "own file only");
 });
 var temp = Path.Combine(Path.GetTempPath(), "selection-assistant-tests-" + Guid.NewGuid().ToString("N"));
 Directory.CreateDirectory(temp);

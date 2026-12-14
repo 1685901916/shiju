@@ -31,12 +31,20 @@
      <RadioButton x:Name="TranslateNav" GroupName="Nav" Style="{StaticResource NavItem}" IsChecked="True" Checked="TranslateNav_Checked" AutomationProperties.Name="翻译">
       <StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource Icon}" Text="&#xE8C1;" Margin="0,0,12,0"/><TextBlock Text="翻译"/></StackPanel>
      </RadioButton>
-     <RadioButton x:Name="CardsNav" GroupName="Nav" Style="{StaticResource NavItem}" Checked="CardsNav_Checked" AutomationProperties.Name="学习卡片">
+     <RadioButton x:Name="CardsNav" GroupName="Nav" Style="{StaticResource NavItem}" Checked="CardsNav_Checked" AutomationProperties.Name="记录">
       <Grid>
        <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-       <TextBlock Style="{StaticResource Icon}" Text="&#xE8F1;" Margin="0,0,12,0"/>
-       <TextBlock Grid.Column="1" Text="学习卡片"/>
+       <TextBlock Style="{StaticResource Icon}" Text="&#xE81C;" Margin="0,0,12,0"/>
+       <TextBlock Grid.Column="1" Text="记录"/>
        <TextBlock x:Name="CardCount" Grid.Column="2" FontSize="12" FontWeight="Normal" Foreground="{StaticResource Muted}" Margin="8,0,0,0" VerticalAlignment="Center"/>
+      </Grid>
+     </RadioButton>
+     <RadioButton x:Name="VocabularyNav" GroupName="Nav" Style="{StaticResource NavItem}" Checked="VocabularyNav_Checked" AutomationProperties.Name="生词本">
+      <Grid>
+       <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+       <TextBlock Style="{StaticResource Icon}" Text="&#xE82D;" Margin="0,0,12,0"/>
+       <TextBlock Grid.Column="1" Text="生词本"/>
+       <TextBlock x:Name="WordCount" Grid.Column="2" FontSize="12" FontWeight="Normal" Foreground="{StaticResource Muted}" Margin="8,0,0,0" VerticalAlignment="Center"/>
       </Grid>
      </RadioButton>
      <Button Style="{StaticResource GhostButton}" Click="Settings_Click" AutomationProperties.Name="模型与偏好" HorizontalContentAlignment="Left" Padding="12,9" FontSize="13.5">
@@ -61,9 +69,13 @@
         <TextBlock Text="划词翻译" FontSize="13" FontWeight="SemiBold"/>
        </CheckBox>
        <TextBlock Text="选中文字后出现翻译按钮" FontSize="11.5" Foreground="{StaticResource Muted}" Margin="0,4,0,0"/>
+       <Border Height="1" Background="{StaticResource Line}" Margin="0,10"/>
+       <CheckBox x:Name="StartupToggle" Style="{StaticResource Switch}" Click="StartupToggle_Click" AutomationProperties.Name="开机自动启动">
+        <TextBlock Text="开机自启" FontSize="13" FontWeight="SemiBold"/>
+       </CheckBox>
       </StackPanel>
      </Border>
-     <TextBlock Text="v0.2.0" FontSize="11" Foreground="{StaticResource Faint}" Margin="8,12,0,0"/>
+     <TextBlock Text="v0.3.0" FontSize="11" Foreground="{StaticResource Faint}" Margin="8,12,0,0"/>
     </StackPanel>
    </Grid>
   </Border>
@@ -82,10 +94,52 @@
     </Button>
    </Grid>
    <local:TranslateView x:Name="TranslationView" Grid.Row="1"/>
+   <Grid x:Name="VocabularyPanel" Grid.Row="1" Visibility="Collapsed">
+    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+    <Grid Margin="0,0,8,8">
+     <TextBox x:Name="WordSearch" AutomationProperties.Name="搜索生词" TextChanged="WordSearch_Changed" Padding="36,8,11,8"/>
+     <TextBlock Style="{StaticResource Icon}" Text="&#xE721;" FontSize="13" Foreground="{StaticResource Muted}" Margin="13,0,0,0" HorizontalAlignment="Left" IsHitTestVisible="False"/>
+     <TextBlock x:Name="WordSearchHint" Text="搜索单词、释义或例句" Foreground="{StaticResource Faint}" Margin="37,0,0,0" VerticalAlignment="Center" IsHitTestVisible="False"/>
+    </Grid>
+    <DockPanel Grid.Row="1" Margin="2,0,8,12">
+     <Button DockPanel.Dock="Right" Click="SyncWords_Click" Style="{StaticResource GhostButton}" Foreground="{StaticResource Accent}" Padding="8,3" FontSize="12.5" AutomationProperties.Name="立即同步">
+      <StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource Icon}" Text="&#xE895;" FontSize="12" Margin="0,0,6,0"/><TextBlock Text="立即同步"/></StackPanel>
+     </Button>
+     <TextBlock x:Name="SyncStatus" Text="{Binding Status}" Style="{StaticResource Caption}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"/>
+    </DockPanel>
+    <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto" Padding="0,0,8,0">
+     <StackPanel>
+      <StackPanel x:Name="EmptyWords" Margin="0,60,0,0" HorizontalAlignment="Center">
+       <TextBlock Style="{StaticResource Icon}" Text="&#xE82D;" FontSize="28" Foreground="{StaticResource Faint}" HorizontalAlignment="Center"/>
+       <TextBlock x:Name="EmptyWordsText" Foreground="{StaticResource Muted}" Margin="0,12,0,0" TextAlignment="Center" MaxWidth="340"/>
+      </StackPanel>
+      <ItemsControl x:Name="WordsList">
+       <ItemsControl.ItemTemplate><DataTemplate>
+        <Border Style="{StaticResource Card}" Padding="18,12" Margin="0,0,0,8">
+         <DockPanel>
+          <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Top" Margin="8,0,0,0">
+           <Button Content="&#xE767;" Style="{StaticResource IconButton}" FontSize="13" Click="SpeakWord_Click" ToolTip="朗读" AutomationProperties.Name="朗读生词"/>
+           <Button Content="&#xE74D;" Style="{StaticResource IconButton}" FontSize="13" Foreground="{StaticResource Muted}" Click="RemoveWord_Click" ToolTip="移出生词本" AutomationProperties.Name="移出生词本"/>
+          </StackPanel>
+          <StackPanel>
+           <TextBlock TextOptions.TextFormattingMode="Ideal">
+            <Run Text="{Binding Word, Mode=OneWay}" FontFamily="{StaticResource ReadingFont}" FontSize="17" FontWeight="SemiBold"/><Run Text="  "/><Run Text="{Binding Phonetic, Mode=OneWay}" FontSize="12.5" Foreground="{StaticResource Muted}"/>
+           </TextBlock>
+           <TextBlock Text="{Binding Meaning}" FontSize="13" Foreground="{StaticResource Ink2}" MaxHeight="40" TextTrimming="CharacterEllipsis" Margin="0,3,0,0"/>
+           <TextBlock Text="{Binding Sentence}" FontFamily="{StaticResource ReadingFont}" FontStyle="Italic" FontSize="12.5" Foreground="{StaticResource Muted}" MaxHeight="36" TextTrimming="CharacterEllipsis" Margin="0,4,0,0"/>
+           <TextBlock Text="{Binding Origin}" Style="{StaticResource Caption}" FontSize="11.5" Foreground="{StaticResource Faint}" Margin="0,3,0,0" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"/>
+          </StackPanel>
+         </DockPanel>
+        </Border>
+       </DataTemplate></ItemsControl.ItemTemplate>
+      </ItemsControl>
+     </StackPanel>
+    </ScrollViewer>
+   </Grid>
    <Grid x:Name="LibraryPanel" Grid.Row="1" Visibility="Collapsed">
     <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
     <Grid Margin="0,0,8,14">
-     <TextBox x:Name="SearchBox" AutomationProperties.Name="搜索学习卡片" TextChanged="Search_Changed" Padding="36,8,11,8"/>
+     <TextBox x:Name="SearchBox" AutomationProperties.Name="搜索记录" TextChanged="Search_Changed" Padding="36,8,11,8"/>
      <TextBlock Style="{StaticResource Icon}" Text="&#xE721;" FontSize="13" Foreground="{StaticResource Muted}" Margin="13,0,0,0" HorizontalAlignment="Left" IsHitTestVisible="False"/>
      <TextBlock x:Name="SearchHint" Text="搜索原文、译文、语块或来源" Foreground="{StaticResource Faint}" Margin="37,0,0,0" VerticalAlignment="Center" IsHitTestVisible="False"/>
     </Grid>
@@ -99,8 +153,8 @@
        <ItemsControl.ItemTemplate><DataTemplate>
         <Border Style="{StaticResource Card}" Padding="18,14">
          <StackPanel>
-          <TextBlock Text="{Binding Original}" FontSize="13" Foreground="{StaticResource Muted}" MaxHeight="40" TextTrimming="CharacterEllipsis" Margin="0,0,0,6"/>
-          <TextBlock Text="{Binding Translation}" FontFamily="{StaticResource ReadingFont}" FontSize="16.5" Foreground="{StaticResource Ink}" MaxHeight="72" TextTrimming="CharacterEllipsis" TextOptions.TextFormattingMode="Ideal"/>
+          <TextBlock Text="{Binding Title}" FontSize="16" FontWeight="SemiBold" Foreground="{StaticResource Ink}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" Margin="0,0,0,6"/>
+          <TextBlock Text="{Binding Original}" FontFamily="{StaticResource ReadingFont}" FontSize="14.5" Foreground="{StaticResource Ink2}" MaxHeight="44" TextTrimming="CharacterEllipsis" TextOptions.TextFormattingMode="Ideal"/>
           <ItemsControl ItemsSource="{Binding Expressions}" Margin="0,8,0,0">
            <ItemsControl.ItemsPanel><ItemsPanelTemplate><WrapPanel/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
            <ItemsControl.ItemTemplate><DataTemplate>
@@ -111,13 +165,13 @@
           </ItemsControl>
           <DockPanel Margin="0,8,0,0">
            <StackPanel Orientation="Horizontal" DockPanel.Dock="Right">
-            <Button Content="&#xE74D;" Style="{StaticResource IconButton}" FontSize="13" Foreground="{StaticResource Muted}" Click="DeleteCard_Click" ToolTip="删除卡片" AutomationProperties.Name="删除卡片" Margin="0,0,4,0"/>
+            <Button Content="&#xE74D;" Style="{StaticResource IconButton}" FontSize="13" Foreground="{StaticResource Muted}" Click="DeleteCard_Click" ToolTip="删除这条记录" AutomationProperties.Name="删除记录" Margin="0,0,4,0"/>
             <Button Click="OpenCard_Click" Style="{StaticResource OutlineButton}" AutomationProperties.Name="打开并追问">
-             <TextBlock Text="打开追问" FontSize="12.5"/>
+             <TextBlock Text="打开接着问" FontSize="12.5"/>
             </Button>
            </StackPanel>
            <TextBlock Style="{StaticResource Caption}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap">
-            <Run Text="{Binding CreatedAt, StringFormat={}{0:M月d日 HH:mm}, Mode=OneWay}"/><Run Text="  ·  "/><Run Text="{Binding Source, Mode=OneWay}"/>
+            <Run Text="{Binding CreatedAt, StringFormat={}{0:M月d日 HH:mm}, Mode=OneWay}"/><Run Text="  ·  "/><Run Text="{Binding Source, Mode=OneWay}"/><Run Text="{Binding Questions, StringFormat={}  ·  追问 {0}, Mode=OneWay}"/>
            </TextBlock>
           </DockPanel>
          </StackPanel>

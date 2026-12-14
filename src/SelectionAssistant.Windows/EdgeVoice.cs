@@ -29,16 +29,37 @@ public sealed class EdgeVoice : IDisposable
             speak: async (text, name, rate) => {
               const list = await voices();
               const voice = list.find(v => v.name === name) || list.find(v => v.lang.startsWith('en') && v.name.includes('Natural'));
+              // Speaking right after cancelling a running utterance (e.g. a keep-alive) can leave Chromium stuck,
+              // so give the cancel a moment first.
+              const busy = speechSynthesis.speaking || speechSynthesis.pending;
               speechSynthesis.cancel();
               return new Promise(resolve => {
                 const u = new SpeechSynthesisUtterance(text);
                 if (voice) { u.voice = voice; u.lang = voice.lang; }
                 u.rate = rate;
-                let started = false;
+                let started = false, startedAt = 0;
+                const t0 = performance.now();
                 const watchdog = setTimeout(() => { if (!started) { speechSynthesis.cancel(); resolve('error:timeout'); } }, 8000);
-                u.onstart = () => { started = true; };
-                u.onend = () => { clearTimeout(watchdog); resolve('end'); };
+                u.onstart = () => { started = true; startedAt = performance.now() - t0; };
+                u.onend = () => { clearTimeout(watchdog); resolve('end:' + Math.round(startedAt)); };
                 u.onerror = e => { clearTimeout(watchdog); resolve(e.error === 'interrupted' || e.error === 'canceled' ? 'stopped' : 'error:' + e.error); };
+                setTimeout(() => speechSynthesis.speak(u), busy ? 150 : 0);
+              });
+            },
+            // Silent first utterance: the first one after Edge starts is slow (voice and service setup), so pay
+            // that cost in the background instead of on the user's first click.
+            prime: async (name) => {
+              if (speechSynthesis.speaking || speechSynthesis.pending) return 'busy';
+              const list = await voices();
+              const voice = list.find(v => v.name === name) || list.find(v => v.lang.startsWith('en') && v.name.includes('Natural'));
+              return new Promise(resolve => {
+                const u = new SpeechSynthesisUtterance('Hi.');
+                if (voice) { u.voice = voice; u.lang = voice.lang; }
+                u.volume = 0;
+                const t0 = performance.now();
+                const watchdog = setTimeout(() => resolve('timeout'), 15000);
+                u.onend = () => { clearTimeout(watchdog); resolve('primed:' + Math.round(performance.now() - t0)); };
+                u.onerror = e => { clearTimeout(watchdog); resolve('error:' + e.error); };
                 speechSynthesis.speak(u);
               });
             },
@@ -56,8 +77,14 @@ public sealed class EdgeVoice : IDisposable
     private ClientWebSocket? socket;
     private string? browserAddress;
     private int nextId;
+    private string? primed;
+    private SpeechVoice? warmVoice;
+    private DateTime warmUntil;
+    private bool warming;
+    private int speaking;
 
     public static string? Executable { get; } = FindEdge();
+    public Action<string>? Log { get; set; }
     public bool Available => Executable is not null;
 
     public EdgeVoice(string dataDirectory)
@@ -66,28 +93,76 @@ public sealed class EdgeVoice : IDisposable
         idle = new(_ => Shutdown(), null, Timeout.Infinite, Timeout.Infinite);
     }
 
-    // Starting Edge takes a second or two, so callers warm it up as soon as speech becomes likely.
-    public async Task WarmUpAsync()
+    // Measured: the first utterance after Edge starts waits 1.6–7 s, and after ~30 s without speech Microsoft's
+    // service drops the connection so the next one waits ~1.2 s; a primed, recently used voice starts in ~0.25 s.
+    // So while the user is active (a translation, a word card, a reading) keep the voice primed with a silent
+    // utterance every 20 s, and stop 3 minutes after the last activity.
+    public void KeepWarm(SpeechVoice voice)
     {
-        try { await EnsureAsync(CancellationToken.None); KeepAlive(); }
+        warmVoice = voice;
+        warmUntil = DateTime.UtcNow.AddMinutes(3);
+        if (warming) return;
+        warming = true;
+        _ = Loop();
+        async Task Loop()
+        {
+            try
+            {
+                await WarmUpAsync(voice);
+                while (DateTime.UtcNow < warmUntil)
+                {
+                    await Task.Delay(TimeSpan.FromSeconds(20));
+                    if (DateTime.UtcNow < warmUntil) await WarmUpAsync(warmVoice!, force: true);
+                }
+            }
+            finally { warming = false; }
+        }
+    }
+
+    // Starts Edge and primes the voice; with force, re-primes to keep the service connection alive. Never runs
+    // during real speech, which it would only delay.
+    public async Task WarmUpAsync(SpeechVoice voice, bool force = false)
+    {
+        try
+        {
+            var clock = Stopwatch.StartNew();
+            await EnsureAsync(CancellationToken.None);
+            if ((primed != voice.Key || force) && Volatile.Read(ref speaking) == 0)
+            {
+                var result = await Evaluate($"window.__shiju.prime({JsonSerializer.Serialize(voice.EdgeName)})", CancellationToken.None);
+                if (result.StartsWith("primed", StringComparison.Ordinal)) primed = voice.Key;
+                Log?.Invoke($"speech edge warm-up {voice.Key} {result} total={clock.ElapsedMilliseconds}ms");
+            }
+            KeepAlive();
+        }
         catch (Exception) { }
     }
 
     public async Task SpeakAsync(string text, SpeechVoice voice, int rate, CancellationToken token)
     {
-        await EnsureAsync(token);
-        idle.Change(Timeout.Infinite, Timeout.Infinite);
+        var clock = Stopwatch.StartNew();
+        Interlocked.Increment(ref speaking);
         try
         {
+            await EnsureAsync(token);
+            var ready = clock.ElapsedMilliseconds;
+            idle.Change(Timeout.Infinite, Timeout.Infinite);
             using var stop = token.Register(() => _ = Evaluate("window.__shiju.stop()", CancellationToken.None));
             var result = await Evaluate($"window.__shiju.speak({JsonSerializer.Serialize(text)}, {JsonSerializer.Serialize(voice.EdgeName)}, {SpeechVoices.EdgeRate(rate).ToString(System.Globalization.CultureInfo.InvariantCulture)})", token);
+            var sound = result.StartsWith("end:", StringComparison.Ordinal) ? result[4..] : "?";
+            Log?.Invoke($"speech edge ready={ready}ms first-sound=+{sound}ms total={clock.ElapsedMilliseconds}ms chars={text.Length}");
             token.ThrowIfCancellationRequested();
             if (result.StartsWith("error", StringComparison.Ordinal)) throw new InvalidDataException("Edge 朗读失败（" + result + "）。");
+            primed = voice.Key;
         }
-        finally { KeepAlive(); }
+        finally
+        {
+            KeepAlive();
+            Interlocked.Decrement(ref speaking);
+        }
     }
 
-    private void KeepAlive() => idle.Change(TimeSpan.FromMinutes(10), Timeout.InfiniteTimeSpan);
+    private void KeepAlive() => idle.Change(TimeSpan.FromMinutes(60), Timeout.InfiniteTimeSpan);
 
     private async Task EnsureAsync(CancellationToken token)
     {
@@ -186,6 +261,7 @@ public sealed class EdgeVoice : IDisposable
 
     private void Close()
     {
+        primed = null;
         try { socket?.Abort(); socket?.Dispose(); } catch (Exception) { }
         socket = null;
     }

@@ -6,7 +6,8 @@ using SelectionAssistant.Core;
 namespace SelectionAssistant.Windows;
 
 public sealed record UserSettings(string Endpoint = "https://api.deepseek.com/chat/completions", string Model = "deepseek-flash", string ProtectedKey = "", bool SelectionEnabled = true, bool AutoTranslate = false,
-    string SpeechRegion = "", string ProtectedSpeechKey = "", string SpeechVoice = SpeechVoices.Default, int SpeechRate = 0);
+    string SpeechRegion = "", string ProtectedSpeechKey = "", string SpeechVoice = SpeechVoices.Default, int SpeechRate = 0,
+    string OssEndpoint = "", string OssRegion = "", string OssBucket = "", string OssAccessKeyId = "", string ProtectedOssSecret = "");
 
 internal sealed class SettingsStore(string directory)
 {
@@ -15,7 +16,11 @@ internal sealed class SettingsStore(string directory)
     {
         var settings = File.Exists(path) ? JsonSerializer.Deserialize<UserSettings>(File.ReadAllText(path)) ?? new() : new();
         // v0.1 files have no speech fields; never let them come back as null.
-        return settings with { SpeechRegion = settings.SpeechRegion ?? "", ProtectedSpeechKey = settings.ProtectedSpeechKey ?? "", SpeechVoice = SpeechVoices.Find(settings.SpeechVoice).Key };
+        return settings with
+        {
+            SpeechRegion = settings.SpeechRegion ?? "", ProtectedSpeechKey = settings.ProtectedSpeechKey ?? "", SpeechVoice = SpeechVoices.Find(settings.SpeechVoice).Key,
+            OssEndpoint = settings.OssEndpoint ?? "", OssRegion = settings.OssRegion ?? "", OssBucket = settings.OssBucket ?? "", OssAccessKeyId = settings.OssAccessKeyId ?? "", ProtectedOssSecret = settings.ProtectedOssSecret ?? ""
+        };
     }
     internal void Save(UserSettings settings)
     {
@@ -25,6 +30,11 @@ internal sealed class SettingsStore(string directory)
         File.Move(temp, path, true);
     }
     internal static ApiSettings Api(UserSettings settings) => new(settings.Endpoint, settings.Model, Unprotect(settings.ProtectedKey));
+    internal static OssSettings? Oss(UserSettings settings)
+    {
+        try { return new(settings.OssEndpoint, settings.OssRegion, settings.OssBucket, settings.OssAccessKeyId, Unprotect(settings.ProtectedOssSecret)); }
+        catch (Exception) { return null; }
+    }
     internal static SpeechSettings Speech(UserSettings settings) => new(settings.SpeechRegion, Unprotect(settings.ProtectedSpeechKey), settings.SpeechVoice, settings.SpeechRate);
 
     [StructLayout(LayoutKind.Sequential)] private struct Blob { public int Length; public IntPtr Data; }

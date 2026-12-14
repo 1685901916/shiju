@@ -15,7 +15,7 @@ public partial class TranslationPopup : Window
         SourceInitialized += (_, _) => Native.Theme(this);
         PreviewKeyDown += (_, e) => { if (e.Key == Key.Escape && !Pinned) { Hide(); e.Handled = true; } };
         Closing += (_, e) => { if (!owner.Exiting) { e.Cancel = true; Hide(); } };
-        Deactivated += (_, _) => { if (!Pinned && !owner.SettingsOpen) Hide(); };
+        Deactivated += (_, _) => { if (!Pinned && !owner.SettingsOpen && !View.WordCardOpen) Hide(); };
     }
     internal void Present(double x, double y)
     {

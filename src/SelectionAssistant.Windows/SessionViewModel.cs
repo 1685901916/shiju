@@ -45,6 +45,7 @@ public sealed class SessionViewModel : Observable, IDisposable
     private string translateError = "";
     private bool busy, ready, isDemo, needsSettings;
     private readonly SpeechPlayer speech;
+    private readonly VocabularyService? vocabulary;
     private bool speaking;
     public Guid? SavedId { get; private set; }
     public ObservableCollection<ChatTurn> Turns { get; } = new();
@@ -67,7 +68,7 @@ public sealed class SessionViewModel : Observable, IDisposable
     public string Direction => string.IsNullOrWhiteSpace(Original) ? "自动识别" : ToEnglish ? "中文 → 英文" : "英文 → 中文";
     public string Length => Original.Length == 0 ? "" : $"{Original.Length:N0} 字";
     public bool IsSaved => SavedId.HasValue;
-    public string SaveLabel => SavedId.HasValue ? "更新卡片" : "收藏";
+    public string SaveLabel => SavedId.HasValue ? "已存到记录" : "存到记录";
     public ICommand TranslateCommand { get; }
     public ICommand AskCommand { get; }
     public ICommand StopCommand { get; }
@@ -77,11 +78,14 @@ public sealed class SessionViewModel : Observable, IDisposable
     public ICommand DemoCommand { get; }
     public ICommand SettingsCommand { get; }
     public event Action? SaveRequested;
+    // Every finished translation and answer is kept in 记录 without asking, like the tablet app.
+    public event Action? AutoSaveRequested;
     public event Action? SettingsRequested;
 
-    public SessionViewModel(Func<ApiSettings> settings, SpeechPlayer? speech = null)
+    public SessionViewModel(Func<ApiSettings> settings, SpeechPlayer? speech = null, VocabularyService? vocabulary = null)
     {
         this.settings = settings;
+        this.vocabulary = vocabulary;
         this.speech = speech ?? new SpeechPlayer(() => new SpeechSettings(), Path.Combine(Path.GetTempPath(), "shiju-audio-cache"));
         this.speech.SpeakingChanged += value => dispatcher.BeginInvoke(() => IsSpeaking = value);
         Turns.CollectionChanged += (_, _) => Notify(nameof(HasTurns));
@@ -127,12 +131,12 @@ public sealed class SessionViewModel : Observable, IDisposable
         IsReady = true;
         SetSaved(card.Id);
         foreach (var turn in card.Messages) Turns.Add(new(turn.Role, turn.Content) { Completed = true });
-        Status = "已打开收藏，可以继续追问或更新卡片。";
+        Status = "已打开记录，接着追问会自动保存。";
         speech.WarmUp();
     }
 
     public LearningCard Card() => new(SavedId ?? Guid.NewGuid(), Original.Trim(), Translation, Source, DateTimeOffset.Now, Turns.Where(t => t.Completed).Select(t => new ChatMessage(t.Role, t.Content)).ToList(), Expressions.ToList());
-    public void MarkSaved(Guid id) { SetSaved(id); Status = "已收藏到学习卡片，原文、译文、语块和对话都会保留。"; }
+    public void MarkSaved(Guid id, bool quiet = false) { SetSaved(id); if (!quiet) Status = "已存到记录，原文、译文、语块和对话都会保留。"; }
     public void MarkDeleted(Guid id) { if (SavedId == id) SetSaved(null); }
 
     public async Task TranslateAsync()
@@ -148,6 +152,7 @@ public sealed class SessionViewModel : Observable, IDisposable
         SetError(null);
         Turns.Clear();
         Status = IsDemo ? "正在播放离线演示……" : "正在翻译……";
+        speech.WarmUp();
         try
         {
             if (IsDemo)
@@ -158,7 +163,8 @@ public sealed class SessionViewModel : Observable, IDisposable
             SetRaw(raw, complete: true);
             IsReady = true;
             speech.WarmUp();
-            Status = IsDemo ? "离线示例已就绪，可以体验追问、朗读和收藏。" : "翻译完成。可以朗读、收藏，或者在下面继续追问。";
+            Status = IsDemo ? "离线示例已就绪，可以体验追问和朗读。" : "翻译完成，已存到记录。可以朗读，或者在下面继续追问。";
+            if (!IsDemo) AutoSaveRequested?.Invoke();
         }
         catch (OperationCanceledException) { if (version == current) { SetRaw("", complete: true); Status = tokenSource.IsCancellationRequested ? "已停止翻译，可以重新开始。" : "响应超时，请重试。"; } }
         catch (Exception ex) { if (version == current) { SetRaw("", complete: true); SetError(ex); Status = "翻译没有完成。"; } }
@@ -194,7 +200,8 @@ public sealed class SessionViewModel : Observable, IDisposable
             if (version != current) return;
             answer.Content = Prompts.Plain(text).Trim();
             user.Completed = answer.Completed = true;
-            Status = "回答完成，可以继续追问；收藏会保留本次对话。";
+            Status = "回答完成，对话已存到记录，可以继续追问。";
+            if (!IsDemo) AutoSaveRequested?.Invoke();
         }
         catch (Exception ex)
         {
@@ -252,6 +259,16 @@ public sealed class SessionViewModel : Observable, IDisposable
         catch (Exception) { Status = "朗读失败，请稍后再试。"; }
     }
     public Task<string> Preview(string text, SpeechSettings trial) => speech.SpeakAsync(text, trial);
+
+    public WordCard OpenWord(string word, string sentence, string? meaning = null)
+    {
+        speech.WarmUp();
+        return new(word, sentence, meaning, vocabulary, "拾句 · " + Source, SpeakText, (w, s) =>
+        {
+            Question = $"「{w}」在这句话里是什么意思、怎么用？\n{s}";
+            if (AskCommand.CanExecute(null)) AskCommand.Execute(null);
+        });
+    }
     private void CancelCurrent() { ++version; cancellation?.Cancel(); cancellation = null; IsBusy = false; }
     public void Dispose() { CancelCurrent(); http.Dispose(); speech.Dispose(); }
 }

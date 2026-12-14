@@ -68,6 +68,7 @@ public sealed class SpeechPlayer : IDisposable
                 try
                 {
                     await edge.SpeakAsync(text, voice, speech.Rate, token);
+                    edge.KeepWarm(voice);
                     return problem;
                 }
                 catch (Exception) when (!token.IsCancellationRequested) { problem = "Edge 语音暂时不可用，已改用在线发音。"; }
@@ -181,7 +182,7 @@ public sealed class SpeechPlayer : IDisposable
     // Start Edge ahead of the first click so speech starts without waiting for the browser to launch.
     public void WarmUp()
     {
-        try { if (edge?.Available == true && !settings().Configured) _ = edge.WarmUpAsync(); } catch (Exception) { }
+        try { if (edge?.Available == true && settings() is { Configured: false } speech) edge.KeepWarm(SpeechVoices.Find(speech.Voice)); } catch (Exception) { }
     }
 
     public void Stop()
