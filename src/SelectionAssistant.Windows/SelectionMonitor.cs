@@ -25,6 +25,8 @@ internal sealed class SelectionMonitor : IDisposable
     internal event Action<CapturedSelection>? Selected;
     internal event Action? Dismiss;
     internal event Action<string>? Failed;
+    /// The hotkey was pressed with nothing selected; carries the pointer position.
+    internal event Action<int, int>? NothingSelected;
 
     internal SelectionMonitor(Action<string>? diagnostic = null)
     {
@@ -111,7 +113,9 @@ internal sealed class SelectionMonitor : IDisposable
         }
         last = "";
         diagnostic?.Invoke("no-selection");
-        if (explicitRequest) Failed?.Invoke("没有读到选中文字。请先选择文字，或复制后按 Alt+Shift+V。");
+        if (!explicitRequest) return;
+        if (NothingSelected is { } blank) blank(cursor.X, cursor.Y);
+        else Failed?.Invoke("没有读到选中文字。请先选择文字，或复制后按 Alt+Shift+V。");
     }
 
     private static bool TryRead(AutomationElement element, bool explicitRequest, IntPtr foreground, out CapturedSelection? captured)

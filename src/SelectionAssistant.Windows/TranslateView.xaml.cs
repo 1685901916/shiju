@@ -81,6 +81,12 @@ public partial class TranslateView : UserControl
         if (Model.AskCommand.CanExecute(null)) Model.AskCommand.Execute(null);
     }
     private void SpeakChunk_Click(object sender, RoutedEventArgs e) => Model.SpeakText(((SelectionAssistant.Core.Expression)((Button)sender).DataContext).Phrase);
+    internal void FocusSource()
+    {
+        SourceBox.Focus();
+        Keyboard.Focus(SourceBox);
+        SourceBox.CaretIndex = SourceBox.Text.Length;
+    }
     private void Source_KeyDown(object sender, KeyEventArgs e)
     {
         if (e.Key == Key.Enter && Keyboard.Modifiers == ModifierKeys.Control)

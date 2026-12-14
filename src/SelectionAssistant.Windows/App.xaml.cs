@@ -113,6 +113,7 @@ public partial class App : Application
         monitor = new(diagnostic) { Enabled = Settings.SelectionEnabled };
         monitor.Selected += selection => Dispatcher.BeginInvoke(() => OnSelection(selection));
         monitor.Failed += message => Dispatcher.BeginInvoke(() => { ShowMain(); Session.Status = message; });
+        monitor.NothingSelected += (x, y) => Dispatcher.BeginInvoke(() => OpenBlank(x, y));
         monitor.Dismiss += () => Dispatcher.BeginInvoke(() =>
         {
             if (!Native.IsOurWindow(Native.GetForegroundWindow()))
@@ -157,6 +158,17 @@ public partial class App : Application
         pending = selection;
         if (selection.Explicit || (Settings.AutoTranslate && popup?.Pinned != true)) OpenSelection(selection);
         else selectionButton?.Present(selection.X, selection.Y);
+    }
+
+    // Alt+Shift+T with nothing selected: an empty box at the pointer, for "how do I say this?".
+    private void OpenBlank(int x, int y)
+    {
+        selectionButton?.Dismiss();
+        Session.SetContext("", "手动输入");
+        Session.Status = "打中文出英文，打英文出中文；Ctrl+Enter 翻译。";
+        main?.ShowTranslation();
+        popup?.Present(x, y);
+        popup?.FocusSource();
     }
 
     private void OpenSelection(CapturedSelection selection)

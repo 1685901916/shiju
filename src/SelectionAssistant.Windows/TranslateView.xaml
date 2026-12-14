@@ -46,7 +46,7 @@
       </DockPanel>
       <Grid>
        <TextBox x:Name="SourceBox" Style="{StaticResource Bare}" Text="{Binding Original, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="待翻译的原文" AcceptsReturn="True" MinHeight="60" MaxHeight="150" MaxLength="12000" FontSize="15" Padding="14,6,14,2" VerticalContentAlignment="Top" PreviewKeyDown="Source_KeyDown" local:WordLookup.Mode="DoubleClick" ToolTip="双击英文单词可以查词、收藏"/>
-       <TextBlock Text="输入或粘贴要翻译的文字，也可以在任意应用里直接划词" Margin="18,9,16,0" FontSize="15">
+       <TextBlock Text="打中文出英文，打英文出中文；也可以在任意应用里直接划词" Margin="18,9,16,0" FontSize="15">
         <TextBlock.Style><Style TargetType="TextBlock" BasedOn="{StaticResource Placeholder}"><Setter Property="Visibility" Value="Collapsed"/><Style.Triggers><DataTrigger Binding="{Binding Original}" Value=""><Setter Property="Visibility" Value="Visible"/></DataTrigger></Style.Triggers></Style></TextBlock.Style>
        </TextBlock>
       </Grid>

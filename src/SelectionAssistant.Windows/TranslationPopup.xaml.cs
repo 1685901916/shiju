@@ -21,6 +21,12 @@ public partial class TranslationPopup : Window
     {
         Show(); Native.PlaceNear(this, x, y);
     }
+    /// Takes the keyboard for typing into the (empty) source box.
+    internal void FocusSource()
+    {
+        Activate();
+        Dispatcher.BeginInvoke(View.FocusSource, System.Windows.Threading.DispatcherPriority.Input);
+    }
     private void Main_Click(object sender, RoutedEventArgs e) => owner.ShowMain();
     private void Close_Click(object sender, RoutedEventArgs e) => Hide();
     private void Pin_Click(object sender, RoutedEventArgs e)
