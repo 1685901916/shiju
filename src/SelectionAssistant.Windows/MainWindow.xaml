@@ -75,7 +75,7 @@
        </CheckBox>
       </StackPanel>
      </Border>
-     <TextBlock Text="v0.3.0" FontSize="11" Foreground="{StaticResource Faint}" Margin="8,12,0,0"/>
+     <TextBlock x:Name="VersionLabel" FontSize="11" Foreground="{StaticResource Faint}" Margin="8,12,0,0"/>
     </StackPanel>
    </Grid>
   </Border>

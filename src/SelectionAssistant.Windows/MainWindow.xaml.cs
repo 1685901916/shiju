@@ -15,6 +15,7 @@ public partial class MainWindow : Window
     {
         this.owner = owner;
         InitializeComponent();
+        VersionLabel.Text = AppVersion.Label;
         TranslationView.DataContext = owner.Session;
         SyncStatus.DataContext = owner.Vocabulary;
         SelectionToggle.IsChecked = owner.Settings.SelectionEnabled;

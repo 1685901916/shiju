@@ -113,6 +113,23 @@
       </CheckBox>
      </StackPanel>
     </Border>
+
+    <TextBlock Text="关于" Style="{StaticResource Label}" Margin="2,8,0,8"/>
+    <Border Style="{StaticResource Card}" Padding="18,14" Margin="0,0,0,12">
+     <StackPanel>
+      <DockPanel>
+       <Button x:Name="UpdateButton" DockPanel.Dock="Right" Click="CheckUpdate_Click" Style="{StaticResource OutlineButton}" Content="检查更新" VerticalAlignment="Center" AutomationProperties.Name="检查更新"/>
+       <StackPanel VerticalAlignment="Center" Margin="0,0,12,0">
+        <TextBlock x:Name="VersionText" FontSize="13.5" FontWeight="SemiBold"/>
+        <TextBlock Text="点「检查更新」时才会联网查一次 GitHub 上的最新版本" FontSize="12" Foreground="{StaticResource Muted}" Margin="0,2,0,0" TextWrapping="Wrap"/>
+       </StackPanel>
+      </DockPanel>
+      <DockPanel x:Name="UpdatePanel" Margin="0,12,0,0" Visibility="Collapsed">
+       <Button x:Name="DownloadButton" DockPanel.Dock="Right" Click="Download_Click" Style="{StaticResource PrimaryButton}" Content="去下载" VerticalAlignment="Center" Margin="12,0,0,0" Visibility="Collapsed"/>
+       <TextBlock x:Name="UpdateResult" FontSize="12.5" Foreground="{StaticResource Ink2}" TextWrapping="Wrap" VerticalAlignment="Center"/>
+      </DockPanel>
+     </StackPanel>
+    </Border>
    </StackPanel>
   </ScrollViewer>
   <Border Grid.Row="1" BorderBrush="{StaticResource Line}" BorderThickness="0,1,0,0" Padding="28,14">

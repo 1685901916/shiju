@@ -234,6 +234,24 @@ await Test("corrupt library is not silently discarded or overwritten", async () 
     await Throws<InvalidDataException>(() => { new LibraryStore(path).Save(Array.Empty<LearningCard>()); return Task.CompletedTask; });
     Assert(File.ReadAllText(path) == "broken original content", "original retained");
 });
+await Test("update check reads GitHub's latest release and compares versions", async () => {
+    var newer = UpdateCheck.Parse("{\"tag_name\":\"v0.4.0\",\"html_url\":\"https://github.com/1685901916/shiju/releases/tag/v0.4.0\"}");
+    Assert(newer.Version == new Version(0, 4, 0) && newer.Tag == "v0.4.0" && newer.PageUrl.EndsWith("/tag/v0.4.0"), "parsed release");
+    Assert(UpdateCheck.IsNewer(newer, new Version(0, 3, 1, 0)), "0.4.0 is newer than 0.3.1.0");
+    Assert(!UpdateCheck.IsNewer(UpdateCheck.Parse("{\"tag_name\":\"v0.3.1\"}"), new Version(0, 3, 1, 0)), "same version is not newer");
+    Assert(!UpdateCheck.IsNewer(UpdateCheck.Parse("{\"tag_name\":\"v0.3.0\"}"), new Version(0, 3, 1, 0)), "older is not newer");
+    Assert(UpdateCheck.Parse("{\"tag_name\":\"v0.5\",\"html_url\":\"https://evil.example/x\"}").PageUrl == UpdateCheck.ReleasesPage, "foreign links fall back to the releases page");
+    Assert(UpdateCheck.ParseVersion("v1.2.3-beta") == new Version(1, 2, 3) && UpdateCheck.ParseVersion("latest") is null, "tag forms");
+    await Throws<InvalidDataException>(() => Task.FromResult(UpdateCheck.Parse("{\"tag_name\":\"nightly\"}")));
+    string? agent = null, url = null;
+    var http = new HttpClient(new TestHandler((request, _) => {
+        agent = request.Headers.UserAgent.ToString(); url = request.RequestUri!.AbsoluteUri;
+        return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("{\"tag_name\":\"v0.3.2\"}") });
+    }));
+    var latest = await UpdateCheck.LatestAsync(http);
+    Assert(latest.Version == new Version(0, 3, 2) && url == UpdateCheck.LatestApi && agent!.Contains("Shiju"), "request carries a user agent");
+    await Throws<HttpRequestException>(() => UpdateCheck.LatestAsync(new HttpClient(new TestHandler((_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.Forbidden))))));
+});
 Directory.Delete(temp, true);
 Console.WriteLine($"\n{count - failures}/{count} passed");
 Environment.ExitCode = failures == 0 ? 0 : 1;

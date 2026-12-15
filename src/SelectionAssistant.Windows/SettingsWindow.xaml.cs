@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Windows;
 using System.Windows.Controls;
 using SelectionAssistant.Core;
@@ -8,7 +9,9 @@ public partial class SettingsWindow : Window
 {
     private const string PreviewSentence = "The best way to learn a language is to use it every day to say what you really think.";
     private static readonly (int Rate, string Label)[] Rates = { (0, "正常"), (-10, "稍慢"), (-20, "慢一点") };
+    private static readonly System.Net.Http.HttpClient UpdateHttp = new() { Timeout = TimeSpan.FromSeconds(12) };
     private readonly App owner;
+    private string updatePage = UpdateCheck.ReleasesPage;
     public SettingsWindow(App owner)
     {
         this.owner = owner;
@@ -31,6 +34,7 @@ public partial class SettingsWindow : Window
             ? "已保存语音密钥，留空继续使用。区域填资源所在地区的英文代号，如 eastasia。"
             : "在 Azure 门户创建“语音”资源（定价层选 F0 免费），把“密钥和终结点”页的密钥与区域填到这里。";
         ShowAzure(settings.SpeechRegion.Length > 0);
+        VersionText.Text = "当前版本 " + AppVersion.Label;
         foreach (var voice in SpeechVoices.All)
             VoicePanel.Children.Add(new RadioButton { Content = voice.Label, Tag = voice.Key, GroupName = "Voice", Style = (Style)FindResource("Choice"), IsChecked = voice.Key == SpeechVoices.Find(settings.SpeechVoice).Key });
         foreach (var (rate, label) in Rates)
@@ -60,6 +64,40 @@ public partial class SettingsWindow : Window
             OssResult.Text = oss.Complete ? await owner.Vocabulary.TestAsync(oss) : "请把五项都填上。";
         }
         catch (Exception ex) { OssResult.Text = ex is ArgumentException or InvalidDataException or System.Net.Http.HttpRequestException { StatusCode: not null } ? ex.Message : "连接失败，请检查网络和 Endpoint。"; }
+    }
+
+    private async void CheckUpdate_Click(object sender, RoutedEventArgs e)
+    {
+        UpdateButton.IsEnabled = false;
+        UpdatePanel.Visibility = Visibility.Visible;
+        DownloadButton.Visibility = Visibility.Collapsed;
+        UpdateResult.Text = "正在检查…";
+        try
+        {
+            var latest = await UpdateCheck.LatestAsync(UpdateHttp);
+            if (UpdateCheck.IsNewer(latest, AppVersion.Current))
+            {
+                updatePage = latest.PageUrl;
+                UpdateResult.Text = $"有新版本 {latest.Tag}。下载后替换 SelectionAssistant.exe 即可，设置和收藏都会保留。";
+                DownloadButton.Content = "去下载";
+                DownloadButton.Visibility = Visibility.Visible;
+            }
+            else UpdateResult.Text = $"已经是最新版本（{AppVersion.Label}）。";
+        }
+        catch (Exception)
+        {
+            updatePage = UpdateCheck.ReleasesPage;
+            UpdateResult.Text = "连不上 GitHub，稍后再试，或者直接打开下载页看看。";
+            DownloadButton.Content = "打开下载页";
+            DownloadButton.Visibility = Visibility.Visible;
+        }
+        finally { UpdateButton.IsEnabled = true; }
+    }
+
+    private void Download_Click(object sender, RoutedEventArgs e)
+    {
+        try { Process.Start(new ProcessStartInfo(updatePage) { UseShellExecute = true }); }
+        catch (Exception) { UpdateResult.Text = "打不开浏览器，请手动访问 " + UpdateCheck.ReleasesPage; }
     }
 
     private async void Preview_Click(object sender, RoutedEventArgs e)
